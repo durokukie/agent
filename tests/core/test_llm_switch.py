@@ -80,3 +80,39 @@ async def test_오픈소스_모델이_꺼져_있으면_원래_모델이_답한�
 
     assert result.output == "luna"
     assert result.response.model_name == primary.model_name
+
+
+@pytest.mark.asyncio
+async def test_오픈소스_모델에는_system_메시지를_맨_앞_하나로만_보낸다():
+    import json
+
+    import httpx
+    from openai import AsyncOpenAI
+    from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart
+
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "x", "object": "chat.completion", "created": 0, "model": "qwen",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+        })
+
+    client = AsyncOpenAI(base_url="http://oss/v1", api_key="k", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    provider = llm_switch.OpenAIProvider(openai_client=client)
+    profile = {**provider.model_profile("qwen"), "openai_chat_supports_multiple_system_messages": False}
+    model = llm_switch._OssChatModel("qwen", provider=provider, profile=profile)
+    agent = Agent(model, output_type=str, instructions="기본")
+
+    @agent.instructions
+    def extra() -> str:
+        return "대상"
+
+    history = [ModelRequest(parts=[UserPromptPart("앞 질문")]), ModelRequest(parts=[SystemPromptPart("중간 메모")])]
+    with models.override_allow_model_requests(True):
+        await agent.run("안녕", message_history=history)
+
+    roles = [m["role"] for m in sent[0]["messages"]]
+    assert roles[0] == "system" and roles.count("system") == 1
+    assert "기본" in sent[0]["messages"][0]["content"] and "대상" in sent[0]["messages"][0]["content"]

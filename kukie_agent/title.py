@@ -40,7 +40,10 @@ async def suggest(text: str) -> str | None:
     """제목 후보. 모델이 실패하면 None (로그만)."""
     try:
         async with asyncio.timeout(TIMEOUT_SECONDS):
-            result = await title_agent.run(text, model=await llm_switch.pick(TITLE_MODEL))
+            model = await llm_switch.pick(TITLE_MODEL)
+            result = await title_agent.run(text, model=model)
+        if model is not None:
+            llm_switch.log_served("대화 제목", result.response)
     except Exception as exc:
         logger.warning("대화 제목을 짓지 못했다 — 첫 마디로 짓는다 (%s)", type(exc).__name__)
         return None

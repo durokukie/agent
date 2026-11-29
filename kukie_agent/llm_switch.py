@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 from openai import AsyncOpenAI
@@ -29,12 +31,35 @@ from kukie_agent import server_api
 
 logger = logging.getLogger(__name__)
 
+# 어느 모델이 답했는지는 시험·운영에서 꼭 봐야 한다 — 앱 로그 설정(기본 WARNING)과 따로 INFO 로 stdout 에 낸다
+served_logger = logging.getLogger("kukie_agent.served_by")
+if not served_logger.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    served_logger.addHandler(_handler)
+    served_logger.setLevel(logging.INFO)
+    served_logger.propagate = False
+
 API_KEY_ENV = "OSS_LLM_API_KEY"
 CACHE_SECONDS = 30.0
 
 # 꺼진 Pod 는 접속에서 바로 걸러 원래 모델로 넘긴다. SDK 재시도도 끈다 — 재시도는 원래 모델 쪽이 한다
 CONNECT_TIMEOUT = 2.0
 READ_TIMEOUT = 120.0
+
+
+class _OssChatModel(OpenAIChatModel):
+    """vLLM 의 Qwen 채팅 템플릿은 system 메시지를 맨 앞 하나만 받는다(`System message must be at the beginning.` 400).
+
+    앞쪽 system 들은 하나로 합치고(profile), 중간에 끼는 system 은 user 로 바꿔 보낸다.
+    """
+
+    async def _map_messages(self, *args: Any, **kwargs: Any):
+        messages = await super()._map_messages(*args, **kwargs)
+        for index, message in enumerate(messages):
+            if index > 0 and message.get("role") == "system":
+                messages[index] = {"role": "user", "content": message.get("content")}
+        return messages
 
 
 @dataclass(frozen=True)
@@ -86,7 +111,9 @@ def _oss_model(found: Target) -> Model:
             max_retries=0,
             timeout=httpx.Timeout(READ_TIMEOUT, connect=CONNECT_TIMEOUT),
         )
-        model = OpenAIChatModel(found.model, provider=OpenAIProvider(openai_client=client))
+        provider = OpenAIProvider(openai_client=client)
+        profile = {**(provider.model_profile(found.model) or {}), "openai_chat_supports_multiple_system_messages": False}
+        model = _OssChatModel(found.model, provider=provider, profile=profile)
         _models[found] = model
     return model
 
@@ -111,3 +138,7 @@ async def pick(default: Model | str) -> Model | None:
 def served_by(response) -> str:
     """로그용 — 실제로 답한 모델 이름."""
     return f"{getattr(response, 'provider_name', None) or '?'}:{getattr(response, 'model_name', None) or '?'}"
+
+
+def log_served(what: str, response) -> None:
+    served_logger.info("%s served_by=%s", what, served_by(response))
