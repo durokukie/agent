@@ -480,3 +480,41 @@ def test_조회가_모두_실패하면_null_답을_바로_받는다(monkeypatch)
 
 def test_finding이_있으면_되묻지_않는다():
     assert response_mod.needs_finding_retry(_ctx([[_ret("describe_resource")]]), FULL_FINDING) is False
+
+
+MIXED = {"narration": "web 파드는 살아あります. 재시작 기록도 없어요.", "finding": None}
+CLEAN = {"narration": "web 파드는 살아 있어요. 재시작 기록도 없어요.", "finding": None}
+
+
+def test_답에_한자나_가나가_섞이면_한_번_되묻고_다시_보낸_답을_받는다(fake_kubectl):
+    script = Script([], [MIXED, CLEAN])
+    result = _script_run(script)
+    assert result.output.narration == CLEAN["narration"]
+    assert len(script.retries) == 1 and script.retries[0].startswith(response_mod.LANGUAGE_RETRY_MARK)
+
+
+def test_다시_보내도_섞이면_되묻기는_한_번이고_그_답을_그대로_보여_준다(fake_kubectl):
+    """되묻기가 반복되면 형식 재시도 횟수를 다 써서 run 이 실패한다 — 섞인 답이라도 보여 주는 편이 낫다."""
+    script = Script([], [MIXED])
+    result = _script_run(script)
+    assert result.output.narration == MIXED["narration"]
+    assert sum(r.startswith(response_mod.LANGUAGE_RETRY_MARK) for r in script.retries) == 1
+
+
+def test_finding_칸에_섞여도_되묻는다(fake_kubectl):
+    mixed = {**FULL_FINDING, "recommendation": "limit 을 올려 再起動 하세요"}
+    script = Script([DESCRIBE], [{**CAUSE_IN_NARRATION, "finding": mixed}, {**CAUSE_IN_NARRATION, "finding": FULL_FINDING}])
+    result = _script_run(script)
+    assert result.output.finding.recommendation == FULL_FINDING["recommendation"]
+    assert [r.startswith(response_mod.LANGUAGE_RETRY_MARK) for r in script.retries] == [True]
+
+
+@pytest.mark.parametrize("narration", [
+    "로그에 `错误: 连接超时` 가 찍혀요",
+    "원문이에요\n```\nエラー: 接続できません\n```\n연결이 안 돼요",
+    "정상이에요",
+], ids=["인라인코드", "코드블록", "한국어만"])
+def test_백틱_안의_원문이나_한국어만_있는_답은_되묻지_않는다(fake_kubectl, narration):
+    script = Script([], [{"narration": narration, "finding": None}])
+    result = _script_run(script)
+    assert result.output.narration == narration and script.retries == []
