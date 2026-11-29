@@ -118,7 +118,7 @@ class ApproveIn(BaseModel):
 def _log_served(result, model):
     """오픈소스 모델로 돌린 실행만 누가 답했는지 남긴다 — 대체로 넘어갔는지 로그로 가른다."""
     if model is not None:
-        logger.info("에이전트 실행 served_by=%s", llm_switch.served_by(result.response))
+        llm_switch.log_served("에이전트 실행", result.response)
     return result
 
 

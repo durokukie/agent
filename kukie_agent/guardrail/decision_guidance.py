@@ -82,7 +82,10 @@ async def generate_decision_guidance(
     load_dotenv(".env")
     plan.validate_for_decision_guidance()
     context = _with_manifest(plan.render_markdown(include_decision_guidance=False), manifest_preview)
-    result = await guidance_agent.run(context, model=await llm_switch.pick(GUIDANCE_MODEL))
+    model = await llm_switch.pick(GUIDANCE_MODEL)
+    result = await guidance_agent.run(context, model=model)
+    if model is not None:
+        llm_switch.log_served("판단 가이드", result.response)
     guidance = result.output.strip()
     if not guidance:
         raise ValueError("LLM returned empty decision guidance")
