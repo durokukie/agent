@@ -2,7 +2,9 @@
 import pytest
 from pydantic_ai import Agent, models
 from pydantic_ai.models.fallback import FallbackModel
+from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.providers.openai import OpenAIProvider
 
 import fake_server
 from kukie_agent import llm_switch, server_api
@@ -26,7 +28,7 @@ async def test_OPENAI_면_원래_모델_그대로다(fake):
 @pytest.mark.asyncio
 async def test_OSS_면_오픈소스_먼저_원래_모델_다음인_대체_모델을_준다(fake):
     fake.llm = dict(OSS)
-    primary = TestModel()
+    primary = OpenAIChatModel("gpt-6-luna", provider=OpenAIProvider(api_key="k"))
     model = await llm_switch.pick(primary)
     assert isinstance(model, FallbackModel)
     assert [m.model_name for m in model.models] == ["qwen", primary.model_name]
@@ -37,6 +39,7 @@ async def test_OSS_면_오픈소스_먼저_원래_모델_다음인_대체_모델
 async def test_키_없는_시험_모델은_바꾸지_않는다(fake):
     fake.llm = dict(OSS)
     assert await llm_switch.pick("test") is None
+    assert await llm_switch.pick(TestModel()) is None   # 메인 에이전트는 'test' 를 TestModel 로 풀어 둔다
 
 
 @pytest.mark.asyncio
@@ -64,7 +67,7 @@ async def test_server_설정이_없으면_원래_모델(monkeypatch):
 async def test_오픈소스_모델이_꺼져_있으면_원래_모델이_답한다(fake):
     fake.llm = dict(OSS)   # 닫힌 포트 — 접속에서 바로 실패
     primary = TestModel(custom_output_text="luna")
-    model = await llm_switch.pick(primary)
+    model = FallbackModel(llm_switch._oss_model(await llm_switch.target()), primary)
 
     with models.override_allow_model_requests(True):
         result = await Agent(output_type=str).run("안녕", model=model)

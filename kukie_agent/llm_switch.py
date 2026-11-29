@@ -20,7 +20,9 @@ import httpx
 from openai import AsyncOpenAI
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from kukie_agent import server_api
@@ -90,7 +92,8 @@ def _oss_model(found: Target) -> Model:
 
 async def pick(default: Model | str) -> Model | None:
     """이번 실행에 넘길 모델. 원래 모델 그대로면 None. 키 없는 시험 모델('test')은 바꾸지 않는다."""
-    if isinstance(default, str) and ":" not in default:
+    # 메인 에이전트는 'test' 를 TestModel 로 미리 풀어 둔다 — 문자열과 풀린 모델 둘 다 거른다
+    if isinstance(default, str) and ":" not in default or isinstance(default, (TestModel, FunctionModel)):
         return None
     found = await target()
     if found is None:
