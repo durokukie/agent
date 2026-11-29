@@ -17,7 +17,7 @@ from typing import Any
 from dotenv import load_dotenv
 from pydantic_ai import Agent
 
-from kukie_agent import prompts
+from kukie_agent import llm_switch, prompts
 from kukie_agent.guardrail.action_plan import ActionPlan
 
 
@@ -82,7 +82,7 @@ async def generate_decision_guidance(
     load_dotenv(".env")
     plan.validate_for_decision_guidance()
     context = _with_manifest(plan.render_markdown(include_decision_guidance=False), manifest_preview)
-    result = await guidance_agent.run(context)
+    result = await guidance_agent.run(context, model=await llm_switch.pick(GUIDANCE_MODEL))
     guidance = result.output.strip()
     if not guidance:
         raise ValueError("LLM returned empty decision guidance")
