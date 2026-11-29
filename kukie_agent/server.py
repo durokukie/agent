@@ -146,13 +146,39 @@ async def _run_agent(session: Session, **kwargs: Any):
         except UnexpectedModelBehavior as exc:
             if kwargs.get("deferred_tool_results") is not None:
                 raise
-            llm_switch.served_logger.info("에이전트 실행 오픈소스 모델 답 양식 실패, 원래 모델로 다시 (%s)", type(exc).__name__)
+            llm_switch.served_logger.info(
+                "에이전트 실행 오픈소스 모델 답 양식 실패, 원래 모델로 다시 (%s: %s)", type(exc).__name__, _format_failure(exc)
+            )
             # 실패한 시도가 넣은 레포 연결 메모는 기록에 남지 않았다 — 다시 도는 시도가 메모를 새로 넣게 한다 (리뷰)
             memo.discard(session.deps)
             return await _run_agent_once(session, None, retried=True, **kwargs)
     finally:
         if key is not None:
             await progress.hub.end(key)
+
+
+def _format_failure(exc: BaseException) -> str:
+    """양식 실패의 까닭 — 어느 칸이 어떻게 틀렸는지만. 모델이 쓴 값은 대화 내용이라 남기지 않는다."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        retry = getattr(seen, "tool_retry", None)
+        content = getattr(retry, "content", None)
+        if isinstance(content, list) and content:
+            return "; ".join(
+                f"{retry.tool_name}:{'.'.join(map(str, e.get('loc', ())))}={e.get('type')}" for e in content[:5] if isinstance(e, dict)
+            )
+        if isinstance(content, str):
+            return f"{retry.tool_name}: {content.splitlines()[0][:120] if content else ''}"
+        errors = getattr(seen, "errors", None)
+        if callable(errors):
+            try:
+                found = errors(include_input=False, include_url=False)
+            except TypeError:
+                found = None
+            if found:
+                return "; ".join(f"{'.'.join(map(str, e.get('loc', ())))}={e.get('type')}" for e in found[:5])
+        seen = seen.__cause__ or seen.__context__
+    return str(exc).split("\n", 1)[0][:120]
 
 
 async def _run_agent_once(session: Session, model: Any, retried: bool = False, **kwargs: Any):
