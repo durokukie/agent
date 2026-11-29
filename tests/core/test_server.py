@@ -701,3 +701,52 @@ def test_실행_중에는_세션_교체도_409(client, monkeypatch):
     monkeypatch.setattr(server, "_run_agent", fake_run)
     assert client.post("/chat", json={"text": "안녕"}).status_code == 200
     assert seen["session_blocked"] == 409
+
+
+@pytest.mark.asyncio
+async def test_오픈소스_모델이_답_양식을_못_맞추면_원래_모델로_한번_다시_돌린다(client, monkeypatch):
+    from pydantic_ai.exceptions import UnexpectedModelBehavior
+
+    client.post("/session")
+    oss = object()
+    calls = []
+
+    async def fake_pick(default):
+        return oss
+
+    async def fake_agent_run(**kwargs):
+        calls.append(kwargs.get("model"))
+        if kwargs.get("model") is oss:
+            raise UnexpectedModelBehavior("Exceeded maximum retries for output validation")
+        return _fake_result("luna 답")
+
+    monkeypatch.setattr(server.llm_switch, "pick", fake_pick)
+    monkeypatch.setattr(server.agent, "run", fake_agent_run)
+
+    result = await server._run_agent(server._session, user_prompt="상태 알려줘")
+
+    assert result.output == "luna 답"
+    assert calls == [oss, None]
+
+
+@pytest.mark.asyncio
+async def test_승인_뒤_이어_가는_턴은_양식_실패여도_다시_돌리지_않는다(client, monkeypatch):
+    from pydantic_ai.exceptions import UnexpectedModelBehavior
+
+    client.post("/session")
+    calls = []
+
+    async def fake_pick(default):
+        return object()
+
+    async def fake_agent_run(**kwargs):
+        calls.append(kwargs.get("model"))
+        raise UnexpectedModelBehavior("Exceeded maximum retries for output validation")
+
+    monkeypatch.setattr(server.llm_switch, "pick", fake_pick)
+    monkeypatch.setattr(server.agent, "run", fake_agent_run)
+
+    with pytest.raises(UnexpectedModelBehavior):
+        await server._run_agent(server._session, deferred_tool_results=DeferredToolResults())
+
+    assert len(calls) == 1

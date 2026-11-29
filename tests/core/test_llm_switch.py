@@ -117,3 +117,4 @@ async def test_오픈소스_모델에는_system_메시지를_맨_앞_하나로�
     assert roles[0] == "system" and roles.count("system") == 1
     assert "기본" in sent[0]["messages"][0]["content"] and "대상" in sent[0]["messages"][0]["content"]
     assert any(m["role"] == "user" and "중간 메모" in (m.get("content") or "") for m in sent[0]["messages"])
+    assert "한국어로만" in sent[0]["messages"][0]["content"]

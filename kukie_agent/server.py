@@ -39,6 +39,7 @@ from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests, ToolApproved, ToolDenied
 
@@ -126,10 +127,25 @@ async def _run_agent(session: Session, **kwargs: Any):
     """agent.run 호출 자리. 세션의 deps·스킬·기록을 항상 같이 싣는다 (테스트에서 바꿔치기하는 이음매).
 
     방이 정해져 있으면 도는 동안의 도구 호출을 진행 상황으로 흘린다 (progress.py) — 답 자체는 그대로 끝난 뒤 돌려준다.
+
+    설정이 OSS 면 오픈소스 모델에 먼저 묻는다 (llm_switch.py). 호출 오류는 FallbackModel 이 받고, 호출은 됐는데
+    답 양식을 끝내 못 맞추면(UnexpectedModelBehavior) 이 턴을 원래 모델로 한 번 다시 돌린다. 승인 뒤 이어 가는 턴은
+    다시 돌리지 않는다 — 승인된 변경이 두 번 실행된다.
     """
-    key = session.progress_key
-    # 설정이 OSS 면 오픈소스 모델에 먼저 묻고 실패하면 원래 모델 (llm_switch.py). None 이면 원래 모델 그대로
     model = await llm_switch.pick(agent.model)
+    if model is None:
+        return await _run_agent_once(session, None, **kwargs)
+    try:
+        return await _run_agent_once(session, model, **kwargs)
+    except UnexpectedModelBehavior as exc:
+        if kwargs.get("deferred_tool_results") is not None:
+            raise
+        llm_switch.served_logger.info("에이전트 실행 오픈소스 모델 답 양식 실패, 원래 모델로 다시 (%s)", type(exc).__name__)
+        return await _run_agent_once(session, None, **kwargs)
+
+
+async def _run_agent_once(session: Session, model: Any, **kwargs: Any):
+    key = session.progress_key
     if model is not None:
         kwargs["model"] = model
     if key is None:
