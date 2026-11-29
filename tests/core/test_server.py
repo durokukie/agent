@@ -128,7 +128,11 @@ def test_mode_입력은_LLM을_부르지_않고_아무것도_바꾸지_않는다
 # ── 승인 대기: 잠금과 티켓 분기 ──────────────────────────────
 
 def _fake_result(output):
-    return SimpleNamespace(output=output, all_messages=lambda: ["기록"])
+    return SimpleNamespace(
+        output=output,
+        all_messages=lambda: ["기록"],
+        response=SimpleNamespace(provider_name="openai", model_name="luna"),
+    )
 
 
 @pytest.mark.asyncio
@@ -704,7 +708,7 @@ def test_실행_중에는_세션_교체도_409(client, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_오픈소스_모델이_답_양식을_못_맞추면_원래_모델로_한번_다시_돌린다(client, monkeypatch):
+async def test_오픈소스_모델이_답_양식을_못_맞추면_원래_모델로_한번_다시_돌린다(client, monkeypatch, caplog):
     from pydantic_ai.exceptions import UnexpectedModelBehavior
 
     client.post("/session")
@@ -723,10 +727,12 @@ async def test_오픈소스_모델이_답_양식을_못_맞추면_원래_모델�
     monkeypatch.setattr(server.llm_switch, "pick", fake_pick)
     monkeypatch.setattr(server.agent, "run", fake_agent_run)
 
-    result = await server._run_agent(server._session, user_prompt="상태 알려줘")
+    with caplog.at_level(logging.INFO, logger="kukie_agent.served_by"):
+        result = await server._run_agent(server._session, user_prompt="상태 알려줘")
 
     assert result.output == "luna 답"
     assert calls == [oss, None]
+    assert "에이전트 실행 served_by=openai:luna" in caplog.text
 
 
 @pytest.mark.asyncio
