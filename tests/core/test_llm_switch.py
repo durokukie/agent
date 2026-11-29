@@ -238,3 +238,10 @@ def test_문자열을_받는_칸은_JSON_처럼_보여도_그대로_둔다():
     part = llm_switch.unwrap_tool_args(ModelResponse(parts=[ToolCallPart("t", args, "1")]), {"t": schema}).parts[0]
 
     assert part.args == {"narration": '{"a": 1}', "detail": {"b": 2}}
+
+
+@pytest.mark.asyncio
+async def test_오픈소스_모델은_낮은_temperature_로_부른다(fake):
+    fake.llm = dict(OSS)
+    model = await llm_switch.pick(OpenAIChatModel("gpt-6-luna", provider=OpenAIProvider(api_key="k")))
+    assert model.models[0].settings["temperature"] == llm_switch.TEMPERATURE

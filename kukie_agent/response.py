@@ -15,6 +15,7 @@ LLM의 성실함이 아니라 코드로 보장된다.
 from __future__ import annotations
 
 import inspect
+import re
 from collections.abc import Callable, Sequence
 from typing import Annotated, Any
 
@@ -168,6 +169,44 @@ def needs_finding_retry(ctx: RunContext[Deps], finding: Any) -> bool:
     return investigated
 
 
+#: 되묻기 문구의 첫머리 — 같은 턴에 이미 언어로 되물었는지 이 문구로 찾는다
+LANGUAGE_RETRY_MARK = "답에 한국어가 아닌 글자가 섞였어요."
+LANGUAGE_RETRY_MESSAGE = (
+    f"{LANGUAGE_RETRY_MARK} 한자·히라가나·가타카나를 모두 한국어 낱말로 바꿔 같은 답을 다시 보내 주세요. "
+    "명령어·리소스 이름·로그 원문은 백틱(`) 안에 그대로 두면 돼요."
+)
+
+# 한자(확장 A 포함)·히라가나·가타카나. 백틱 안(명령·로그 원문)은 보지 않는다
+_FOREIGN_SCRIPT = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_CODE = re.compile(r"```.*?```|`[^`]*`", re.S)
+
+
+def _prose(values: dict[str, Any]) -> list[str]:
+    texts = [values.get("narration")]
+    finding = values.get("finding")
+    if finding is not None:
+        data = finding.model_dump() if hasattr(finding, "model_dump") else finding
+        if isinstance(data, dict):
+            texts += [data.get(key) for key in ("cause", "evidence", "recommendation")]
+    return [text for text in texts if isinstance(text, str)]
+
+
+def needs_language_retry(ctx: RunContext[Deps], values: dict[str, Any]) -> bool:
+    """한국어 답에 한자·가나가 섞였으면 한 번 되묻는다 (오픈소스 모델이 섞어 쓴다, llm_switch.py).
+
+    되묻기는 턴마다 한 번이다 — 그래도 섞이면 답을 버리지 않고 그대로 보여 준다. 재시도 횟수를 다 써서 run 이 실패하면 안 된다.
+    """
+    if not any(_FOREIGN_SCRIPT.search(_CODE.sub("", text)) for text in _prose(values)):
+        return False
+    if ctx.max_retries is not None and ctx.retry >= ctx.max_retries:
+        return False
+    for msg in _current_turn(ctx.messages):
+        for part in getattr(msg, "parts", ()):
+            if isinstance(part, RetryPromptPart) and _texts(part).startswith(LANGUAGE_RETRY_MARK):
+                return False
+    return True
+
+
 _cache: dict[type[KukieResponse], Callable[..., KukieResponse]] = {}
 
 
@@ -188,6 +227,8 @@ def build_response_for(response_cls: type[KukieResponse]) -> Callable[..., Kukie
             llm_values |= {"narration": reply, "suggested_next_action": None, "finding": None}
         elif "finding" in llm_fields and needs_finding_retry(ctx, llm_values.get("finding")):
             raise ModelRetry(FINDING_RETRY_MESSAGE)
+        elif needs_language_retry(ctx, llm_values):
+            raise ModelRetry(LANGUAGE_RETRY_MESSAGE)
         return response_cls(steps=collect_steps(ctx), **llm_values)
 
     # pydantic-ai 는 함수 시그니처에서 LLM 스키마를 만든다 — 여기서 steps 가 빠진 시그니처를 박는다.

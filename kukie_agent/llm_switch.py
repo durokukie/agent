@@ -30,6 +30,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.settings import ModelSettings
 
 from kukie_agent import server_api
 
@@ -50,6 +51,9 @@ CACHE_SECONDS = 30.0
 # 꺼진 Pod 는 접속에서 바로 걸러 원래 모델로 넘긴다. SDK 재시도도 끈다 — 재시도는 원래 모델 쪽이 한다
 CONNECT_TIMEOUT = 2.0
 READ_TIMEOUT = 120.0
+
+# 모델 기본값(0.7)보다 낮춰 한국어 답에 한자·가나가 섞여 나오는 일을 줄인다 (dev 시험, 3턴 중 1턴). 남는 것은 response.py 가 되묻는다
+TEMPERATURE = 0.3
 
 
 LANGUAGE_RULE = (
@@ -204,7 +208,7 @@ def _oss_model(found: Target) -> Model:
         )
         provider = OpenAIProvider(openai_client=client)
         profile = {**(provider.model_profile(found.model) or {}), "openai_chat_supports_multiple_system_messages": False}
-        model = _OssChatModel(found.model, provider=provider, profile=profile)
+        model = _OssChatModel(found.model, provider=provider, profile=profile, settings=ModelSettings(temperature=TEMPERATURE))
         _models[found] = model
     return model
 
