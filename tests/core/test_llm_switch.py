@@ -55,6 +55,12 @@ async def test_설정은_잠깐_캐시하고_server_에_못_닿으면_마지막_
     monkeypatch.setattr(llm_switch, "CACHE_SECONDS", 0.0)
     assert await llm_switch.target() == first          # 못 읽으면 마지막 값
 
+    async def broken():
+        raise ValueError("깨진 JSON")
+
+    monkeypatch.setattr(server_api, "llm_model", broken)
+    assert await llm_switch.target() == first          # 깨진 답도 같다
+
 
 @pytest.mark.asyncio
 async def test_server_설정이_없으면_원래_모델(monkeypatch):

@@ -69,8 +69,9 @@ async def target() -> Target | None:
         found = None
         if data.get("provider") == "OSS" and data.get("baseUrl") and data.get("model"):
             found = Target(str(data["baseUrl"]), str(data["model"]))
-    except server_api.ServerError as exc:
-        logger.warning("LLM 설정을 읽지 못해 마지막 값을 쓴다 (%s)", exc.detail.get("code") if isinstance(exc.detail, dict) else exc)
+    except Exception as exc:   # 모델 고르기 때문에 대화가 멈추면 안 된다 — 깨진 답도 원래 모델로
+        reason = exc.detail.get("code") if isinstance(exc, server_api.ServerError) and isinstance(exc.detail, dict) else type(exc).__name__
+        logger.warning("LLM 설정을 읽지 못해 마지막 값을 쓴다 (%s)", reason)
         found = _cached[1] if _cached is not None else None
     _cached = (now, found)
     return found
