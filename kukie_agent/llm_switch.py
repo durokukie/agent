@@ -1,0 +1,109 @@
+"""Kukie 전체 LLM 스위치 — kukie-server `/internal/llm-model` 를 따라 오픈소스 모델에 먼저 묻는다.
+
+server 의 배포 실패 분석·보고서 정리와 같은 설정 하나를 읽는다. 바꾸면 재시작 없이 다음 실행부터 따른다.
+
+- `OSS` 면 이번 실행의 모델을 `FallbackModel(오픈소스, 원래 모델)` 로 넘긴다. 오픈소스 모델이 꺼져 있거나
+  HTTP 오류·시간 초과면 같은 요청을 원래 모델(KUKIE_MODEL 등)이 받는다
+- `OPENAI` 거나 설정을 못 읽으면 None — `agent.run(model=None)` 은 원래 모델 그대로다
+- 오픈소스 모델 키는 agent 환경변수 `OSS_LLM_API_KEY` (server 는 키 값을 주지 않는다)
+
+대체는 "오류" 만 잡는다. 도구 호출 형식이 어긋난 답은 pydantic-ai 의 답 양식 재시도가 먼저 받고, 그래도 안 되면 그 턴은 실패한다.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+from dataclasses import dataclass
+
+import httpx
+from openai import AsyncOpenAI
+from pydantic_ai.models import Model
+from pydantic_ai.models.fallback import FallbackModel
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.openai import OpenAIProvider
+
+from kukie_agent import server_api
+
+logger = logging.getLogger(__name__)
+
+API_KEY_ENV = "OSS_LLM_API_KEY"
+CACHE_SECONDS = 30.0
+
+# 꺼진 Pod 는 접속에서 바로 걸러 원래 모델로 넘긴다. SDK 재시도도 끈다 — 재시도는 원래 모델 쪽이 한다
+CONNECT_TIMEOUT = 2.0
+READ_TIMEOUT = 120.0
+
+
+@dataclass(frozen=True)
+class Target:
+    base_url: str
+    model: str
+
+
+_cached: tuple[float, Target | None] | None = None
+_models: dict[Target, Model] = {}
+_fallbacks: dict[tuple[Target, str], FallbackModel] = {}
+
+
+def reset() -> None:
+    """테스트용 — 캐시를 비운다."""
+    global _cached
+    _cached = None
+    _models.clear()
+    _fallbacks.clear()
+
+
+async def target() -> Target | None:
+    """지금 물어볼 오픈소스 모델. 원래 모델만 쓰면 None. server 에 못 닿으면 마지막으로 읽은 값."""
+    global _cached
+    if not server_api.configured():
+        return None
+    now = time.monotonic()
+    if _cached is not None and now - _cached[0] < CACHE_SECONDS:
+        return _cached[1]
+    try:
+        data = await server_api.llm_model() or {}
+        found = None
+        if data.get("provider") == "OSS" and data.get("baseUrl") and data.get("model"):
+            found = Target(str(data["baseUrl"]), str(data["model"]))
+    except server_api.ServerError as exc:
+        logger.warning("LLM 설정을 읽지 못해 마지막 값을 쓴다 (%s)", exc.detail.get("code") if isinstance(exc.detail, dict) else exc)
+        found = _cached[1] if _cached is not None else None
+    _cached = (now, found)
+    return found
+
+
+def _oss_model(found: Target) -> Model:
+    model = _models.get(found)
+    if model is None:
+        client = AsyncOpenAI(
+            base_url=found.base_url,
+            api_key=os.environ.get(API_KEY_ENV) or "unset",
+            max_retries=0,
+            timeout=httpx.Timeout(READ_TIMEOUT, connect=CONNECT_TIMEOUT),
+        )
+        model = OpenAIChatModel(found.model, provider=OpenAIProvider(openai_client=client))
+        _models[found] = model
+    return model
+
+
+async def pick(default: Model | str) -> Model | None:
+    """이번 실행에 넘길 모델. 원래 모델 그대로면 None. 키 없는 시험 모델('test')은 바꾸지 않는다."""
+    if isinstance(default, str) and ":" not in default:
+        return None
+    found = await target()
+    if found is None:
+        return None
+    # 원래 모델이 문자열이면 공급자를 매번 새로 만들지 않게 같은 대체 모델을 다시 쓴다
+    key = (found, default if isinstance(default, str) else f"id:{id(default)}")
+    fallback = _fallbacks.get(key)
+    if fallback is None:
+        fallback = FallbackModel(_oss_model(found), default)
+        _fallbacks[key] = fallback
+    return fallback
+
+
+def served_by(response) -> str:
+    """로그용 — 실제로 답한 모델 이름."""
+    return f"{getattr(response, 'provider_name', None) or '?'}:{getattr(response, 'model_name', None) or '?'}"

@@ -12,7 +12,7 @@ import os
 
 from pydantic_ai import Agent
 
-from kukie_agent import prompts
+from kukie_agent import llm_switch, prompts
 from kukie_agent.guardrail.decision_guidance import GUIDANCE_MODEL
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ async def suggest(text: str) -> str | None:
     """제목 후보. 모델이 실패하면 None (로그만)."""
     try:
         async with asyncio.timeout(TIMEOUT_SECONDS):
-            result = await title_agent.run(text)
+            result = await title_agent.run(text, model=await llm_switch.pick(TITLE_MODEL))
     except Exception as exc:
         logger.warning("대화 제목을 짓지 못했다 — 첫 마디로 짓는다 (%s)", type(exc).__name__)
         return None

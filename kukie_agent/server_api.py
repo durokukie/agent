@@ -568,9 +568,14 @@ async def update_repo_link_state(conversation_id: str, state: dict[str, Any]) ->
     await _call("PUT", _path("conversations", conversation_id, "repo-link-state"), body={"state": state})
 
 
+async def llm_model() -> dict[str, Any]:
+    """Kukie 전체 LLM 설정 {provider: OSS|OPENAI, baseUrl, model, ...}. 키 값은 오지 않는다 (llm_switch.py)."""
+    return await _call("GET", "/internal/llm-model") or {}
+
+
 #: 테스트의 메모리 가짜가 같은 이름으로 바꿔 끼우는 함수들 (tests/fake_server.py).
 API = (
     "conversation_context", "find_run", "start_run", "update_run", "interrupt", "interrupt_orphaned",
     "cluster_connection", "update_cluster_status", "update_cluster_gpu", "create_plan", "run_plans", "get_plan", "plan_action", "unsettled_plans",
-    "manifest_repos", "repo_token", "repo_link_state", "update_repo_link_state",
+    "manifest_repos", "repo_token", "repo_link_state", "update_repo_link_state", "llm_model",
 )

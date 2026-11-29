@@ -42,7 +42,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 from pydantic_ai.tools import DeferredToolRequests, ToolApproved, ToolDenied
 
-from kukie_agent import auth, progress, server_api
+from kukie_agent import auth, llm_switch, progress, server_api
 from kukie_agent.agent import agent
 from kukie_agent.clusters import runtime
 from kukie_agent.deps import Deps
@@ -115,19 +115,30 @@ class ApproveIn(BaseModel):
 
 # ── 에이전트 호출과 결과 분기 ─────────────────────────────
 
+def _log_served(result, model):
+    """오픈소스 모델로 돌린 실행만 누가 답했는지 남긴다 — 대체로 넘어갔는지 로그로 가른다."""
+    if model is not None:
+        logger.info("에이전트 실행 served_by=%s", llm_switch.served_by(result.response))
+    return result
+
+
 async def _run_agent(session: Session, **kwargs: Any):
     """agent.run 호출 자리. 세션의 deps·스킬·기록을 항상 같이 싣는다 (테스트에서 바꿔치기하는 이음매).
 
     방이 정해져 있으면 도는 동안의 도구 호출을 진행 상황으로 흘린다 (progress.py) — 답 자체는 그대로 끝난 뒤 돌려준다.
     """
     key = session.progress_key
+    # 설정이 OSS 면 오픈소스 모델에 먼저 묻고 실패하면 원래 모델 (llm_switch.py). None 이면 원래 모델 그대로
+    model = await llm_switch.pick(agent.model)
+    if model is not None:
+        kwargs["model"] = model
     if key is None:
-        return await agent.run(
+        return _log_served(await agent.run(
             deps=session.deps,
             output_type=[session.skill.output_fn, DeferredToolRequests],
             message_history=session.history or None,
             **kwargs,
-        )
+        ), model)
     streaming = progress.answer_streaming_enabled()
     await progress.hub.begin(key)
     try:
@@ -140,6 +151,7 @@ async def _run_agent(session: Session, **kwargs: Any):
             **({"event_stream_handler": progress.hub.answer_handler(key)} if streaming else {}),
             **kwargs,
         )
+        _log_served(result, model)
         if streaming and isinstance(result.output, DeferredToolRequests):
             # 승인 카드로 끝났다 — 같은 응답에 답 양식도 썼다면 미리보기에 "늘렸습니다" 가 남아 있다. 실행 전이니 지운다 (리뷰)
             await progress.hub.publish(key, {"type": "answer", "text": ""})
