@@ -112,6 +112,12 @@ async def repo_link_memo(ctx: RunContext[Deps], messages: list[ModelMessage]) ->
     return [*messages[:-1], dataclasses.replace(last, parts=[memo, *last.parts])]
 
 
+def discard(deps: Deps) -> None:
+    """run 의 한 시도가 기록 없이 버려졌다 — 그 시도가 맡긴 값을 지워 다음 시도가 메모를 다시 넣게 한다."""
+    if deps.run_id is not None:
+        _pending.pop(deps.run_id, None)
+
+
 async def settle(deps: Deps, *, saved: bool) -> None:
     """run 의 기록 저장이 끝났다(saved) — 맡겨 둔 값을 숨은 칸에 쓴다. 저장이 실패했으면 버린다. 실패해도 올리지 않는다."""
     if deps.run_id is None:

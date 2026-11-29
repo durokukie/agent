@@ -47,6 +47,7 @@ from kukie_agent import auth, llm_switch, progress, server_api
 from kukie_agent.agent import agent
 from kukie_agent.clusters import runtime
 from kukie_agent.deps import Deps
+from kukie_agent.gitops import memo
 from kukie_agent.gitops.memo import strip_mark
 from kukie_agent.guardrail import gitops_after_merge
 from kukie_agent.guardrail.gitops_hook import close_rejected
@@ -132,16 +133,26 @@ async def _run_agent(session: Session, **kwargs: Any):
     답 양식을 끝내 못 맞추면(UnexpectedModelBehavior) 이 턴을 원래 모델로 한 번 다시 돌린다. 승인 뒤 이어 가는 턴은
     다시 돌리지 않는다 — 승인된 변경이 두 번 실행된다.
     """
-    model = await llm_switch.pick(agent.model)
-    if model is None:
-        return await _run_agent_once(session, None, **kwargs)
+    key = session.progress_key
+    if key is not None:
+        # 진행 상황 run 은 다시 돌리는 시도까지 하나로 연다 — 첫 시도에서 닫으면 화면이 다시 돈 턴을 못 본다 (리뷰)
+        await progress.hub.begin(key)
     try:
-        return await _run_agent_once(session, model, **kwargs)
-    except UnexpectedModelBehavior as exc:
-        if kwargs.get("deferred_tool_results") is not None:
-            raise
-        llm_switch.served_logger.info("에이전트 실행 오픈소스 모델 답 양식 실패, 원래 모델로 다시 (%s)", type(exc).__name__)
-        return await _run_agent_once(session, None, **kwargs)
+        model = await llm_switch.pick(agent.model)
+        if model is None:
+            return await _run_agent_once(session, None, **kwargs)
+        try:
+            return await _run_agent_once(session, model, **kwargs)
+        except UnexpectedModelBehavior as exc:
+            if kwargs.get("deferred_tool_results") is not None:
+                raise
+            llm_switch.served_logger.info("에이전트 실행 오픈소스 모델 답 양식 실패, 원래 모델로 다시 (%s)", type(exc).__name__)
+            # 실패한 시도가 넣은 레포 연결 메모는 기록에 남지 않았다 — 다시 도는 시도가 메모를 새로 넣게 한다 (리뷰)
+            memo.discard(session.deps)
+            return await _run_agent_once(session, None, **kwargs)
+    finally:
+        if key is not None:
+            await progress.hub.end(key)
 
 
 async def _run_agent_once(session: Session, model: Any, **kwargs: Any):
@@ -156,7 +167,6 @@ async def _run_agent_once(session: Session, model: Any, **kwargs: Any):
             **kwargs,
         ), model)
     streaming = progress.answer_streaming_enabled()
-    await progress.hub.begin(key)
     try:
         result = await agent.run(
             deps=session.deps,
@@ -177,8 +187,6 @@ async def _run_agent_once(session: Session, model: Any, **kwargs: Any):
         if streaming:
             await progress.hub.publish(key, {"type": "answer", "text": ""})
         raise
-    finally:
-        await progress.hub.end(key)
 
 
 async def _approval_payload(

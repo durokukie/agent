@@ -750,3 +750,43 @@ async def test_승인_뒤_이어_가는_턴은_양식_실패여도_다시_돌리
         await server._run_agent(server._session, deferred_tool_results=DeferredToolResults())
 
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_다시_돌리는_동안_진행_상황은_한_run_으로_이어지고_레포_메모는_새로_넣는다(client, monkeypatch):
+    from pydantic_ai.exceptions import UnexpectedModelBehavior
+
+    from kukie_agent import progress
+    from kukie_agent.gitops import memo
+
+    client.post("/session")
+    session = server._session
+    monkeypatch.setattr(session, "progress_key", "방", raising=False)
+    monkeypatch.setattr(session.deps, "run_id", "run-1", raising=False)
+    oss = object()
+    lifecycle = []
+
+    async def fake_pick(default):
+        return oss
+
+    async def fake_agent_run(**kwargs):
+        if kwargs.get("model") is oss:
+            memo._pending["run-1"] = {"repos": ["a/b"]}
+            raise UnexpectedModelBehavior("Exceeded maximum retries for output validation")
+        lifecycle.append(("두번째", "run-1" in memo._pending))
+        return _fake_result("luna 답")
+
+    async def fake_begin(key):
+        lifecycle.append(("begin", key))
+
+    async def fake_end(key):
+        lifecycle.append(("end", key))
+
+    monkeypatch.setattr(server.llm_switch, "pick", fake_pick)
+    monkeypatch.setattr(server.agent, "run", fake_agent_run)
+    monkeypatch.setattr(progress.hub, "begin", fake_begin)
+    monkeypatch.setattr(progress.hub, "end", fake_end)
+
+    await server._run_agent(session, user_prompt="상태 알려줘")
+
+    assert lifecycle == [("begin", "방"), ("두번째", False), ("end", "방")]
