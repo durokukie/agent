@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx
 from openai import AsyncOpenAI
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
@@ -82,17 +83,30 @@ class _OssChatModel(OpenAIChatModel):
         return messages
 
     async def request(self, messages: Any, model_settings: Any, model_request_parameters: Any) -> ModelResponse:
-        response = await super().request(messages, model_settings, model_request_parameters)
+        try:
+            response = await super().request(messages, model_settings, model_request_parameters)
+        except ModelAPIError as exc:
+            _log_fallback(exc)
+            raise
         return unwrap_tool_args(response, _tool_schemas(model_request_parameters))
 
     @asynccontextmanager
     async def request_stream(self, messages: Any, model_settings: Any, model_request_parameters: Any, run_context: Any = None):
         schemas = _tool_schemas(model_request_parameters)
-        async with super().request_stream(messages, model_settings, model_request_parameters, run_context) as streamed:
-            get = streamed.get
-            # 도구 실행·검증은 스트림이 끝난 뒤 get() 의 답으로 한다
-            streamed.get = lambda: unwrap_tool_args(get(), schemas)  # type: ignore[method-assign]
-            yield streamed
+        try:
+            async with super().request_stream(messages, model_settings, model_request_parameters, run_context) as streamed:
+                get = streamed.get
+                # 도구 실행·검증은 스트림이 끝난 뒤 get() 의 답으로 한다
+                streamed.get = lambda: unwrap_tool_args(get(), schemas)  # type: ignore[method-assign]
+                yield streamed
+        except ModelAPIError as exc:
+            _log_fallback(exc)
+            raise
+
+
+def _log_fallback(exc: ModelAPIError) -> None:
+    status = f" {exc.status_code}" if isinstance(exc, ModelHTTPError) else ""
+    logger.warning("오픈소스 모델 실패, 원래 모델로 넘어감 (%s%s)", type(exc).__name__, status)
 
 
 def _tool_schemas(params: Any) -> dict[str, dict[str, Any]]:

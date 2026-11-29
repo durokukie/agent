@@ -1,5 +1,6 @@
 """Kukie 전체 LLM 스위치 — server 설정을 따라 오픈소스 모델에 먼저 묻고, 실패하면 원래 모델 (llm_switch.py)."""
 import json
+import logging
 
 import pytest
 from pydantic_ai import Agent, models
@@ -72,16 +73,31 @@ async def test_server_설정이_없으면_원래_모델(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_오픈소스_모델이_꺼져_있으면_원래_모델이_답한다(fake):
+async def test_오픈소스_모델이_꺼져_있으면_원래_모델이_답한다(fake, caplog):
     fake.llm = dict(OSS)   # 닫힌 포트 — 접속에서 바로 실패
     primary = TestModel(custom_output_text="luna")
     model = FallbackModel(llm_switch._oss_model(await llm_switch.target()), primary)
 
-    with models.override_allow_model_requests(True):
+    with models.override_allow_model_requests(True), caplog.at_level(logging.WARNING, logger=llm_switch.__name__):
         result = await Agent(output_type=str).run("안녕", model=model)
 
     assert result.output == "luna"
     assert result.response.model_name == primary.model_name
+    assert "오픈소스 모델 실패, 원래 모델로 넘어감" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_오픈소스_모델이_없는_이름이면_상태_코드를_남기고_넘긴다(caplog):
+    import httpx
+
+    def not_found(request):
+        return httpx.Response(404, json={"error": {"message": "The model does not exist."}})
+
+    with models.override_allow_model_requests(True), caplog.at_level(logging.WARNING, logger=llm_switch.__name__), \
+            pytest.raises(llm_switch.ModelHTTPError):
+        await _qwen_agent(not_found).run("안녕")
+
+    assert [r.getMessage() for r in caplog.records] == ["오픈소스 모델 실패, 원래 모델로 넘어감 (ModelHTTPError 404)"]
 
 
 @pytest.mark.asyncio
