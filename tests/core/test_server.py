@@ -797,3 +797,20 @@ async def test_다시_돌리는_동안_진행_상황은_한_run_으로_이어지
     await server._run_agent(session, user_prompt="상태 알려줘")
 
     assert lifecycle == [("begin", "방"), ("두번째", False), ("end", "방")]
+
+
+def test_양식_실패_까닭은_칸과_종류만_남기고_모델이_쓴_값은_남기지_않는다():
+    from pydantic_ai.exceptions import ToolRetryError, UnexpectedModelBehavior
+    from pydantic_ai.messages import RetryPromptPart
+
+    retry = RetryPromptPart(
+        tool_name="final_result",
+        content=[{"type": "model_type", "loc": ("finding",), "msg": "Input should be an object", "input": "비밀 내용"}],
+    )
+    exc = UnexpectedModelBehavior("Exceeded maximum output retries (1)")
+    exc.__cause__ = ToolRetryError(retry)
+
+    text = server._format_failure(exc)
+
+    assert text == "final_result:finding=model_type"
+    assert "비밀" not in text

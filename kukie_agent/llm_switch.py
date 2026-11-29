@@ -17,6 +17,7 @@ import logging
 import os
 import sys
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -65,16 +66,6 @@ class _OssChatModel(OpenAIChatModel):
     Qwen 은 도구 인자를 JSON 문자열로 한 번 더 감싸 보내기도 해서(dev 시험, 3턴 중 2턴) 받은 답에서 한 겹 벗긴다.
     """
 
-    def _process_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
-        return unwrap_tool_args(super()._process_response(*args, **kwargs))
-
-    async def _process_streamed_response(self, *args: Any, **kwargs: Any):
-        streamed = await super()._process_streamed_response(*args, **kwargs)
-        get = streamed.get
-        # 도구 실행·검증은 스트림이 끝난 뒤 get() 의 답으로 한다
-        streamed.get = lambda: unwrap_tool_args(get())  # type: ignore[method-assign]
-        return streamed
-
     async def _map_messages(self, *args: Any, **kwargs: Any):
         messages = await super()._map_messages(*args, **kwargs)
         for index, message in enumerate(messages):
@@ -86,27 +77,77 @@ class _OssChatModel(OpenAIChatModel):
             messages.insert(0, {"role": "system", "content": LANGUAGE_RULE.strip()})
         return messages
 
+    async def request(self, messages: Any, model_settings: Any, model_request_parameters: Any) -> ModelResponse:
+        response = await super().request(messages, model_settings, model_request_parameters)
+        return unwrap_tool_args(response, _tool_schemas(model_request_parameters))
 
-def _unwrapped(args: Any) -> Any:
-    if not isinstance(args, str):
-        return args
+    @asynccontextmanager
+    async def request_stream(self, messages: Any, model_settings: Any, model_request_parameters: Any, run_context: Any = None):
+        schemas = _tool_schemas(model_request_parameters)
+        async with super().request_stream(messages, model_settings, model_request_parameters, run_context) as streamed:
+            get = streamed.get
+            # 도구 실행·검증은 스트림이 끝난 뒤 get() 의 답으로 한다
+            streamed.get = lambda: unwrap_tool_args(get(), schemas)  # type: ignore[method-assign]
+            yield streamed
+
+
+def _tool_schemas(params: Any) -> dict[str, dict[str, Any]]:
+    tools = [*getattr(params, "function_tools", []), *getattr(params, "output_tools", [])]
+    return {tool.name: tool.parameters_json_schema for tool in tools}
+
+
+def _loads(text: str) -> Any:
     try:
-        inner = json.loads(args)
+        return json.loads(text)
     except ValueError:
-        return args
-    if not isinstance(inner, str):
-        return args
-    try:
-        value = json.loads(inner)
-    except ValueError:
-        return args
-    return inner if isinstance(value, dict) else args
+        return None
 
 
-def unwrap_tool_args(response: ModelResponse) -> ModelResponse:
-    """`"{\"a\": 1}"` 처럼 객체를 담은 JSON 문자열로 온 도구 인자를 `{"a": 1}` 로 바꾼다. 다른 인자는 그대로 둔다."""
+def _allows_string(schema: dict[str, Any], defs: dict[str, Any]) -> bool:
+    if "$ref" in schema:
+        return _allows_string(defs.get(schema["$ref"].rsplit("/", 1)[-1], {}), defs)
+    if "anyOf" in schema or "oneOf" in schema:
+        return any(_allows_string(option, defs) for option in schema.get("anyOf", schema.get("oneOf", [])))
+    kind = schema.get("type")
+    if kind is None:
+        return True        # 모양을 모르면 건드리지 않는다
+    return kind == "string" or (isinstance(kind, list) and "string" in kind)
+
+
+def _unwrapped(args: Any, schema: dict[str, Any] | None) -> Any:
+    if isinstance(args, str):
+        first = _loads(args)
+        inner = _loads(first) if isinstance(first, str) else None
+        if isinstance(first, dict):
+            value, changed = first, False
+        elif isinstance(inner, dict):
+            value, changed = inner, True        # 인자 전체가 한 번 더 감싸여 왔다
+        else:
+            return args
+    elif isinstance(args, dict):
+        value, changed = args, False
+    else:
+        return args
+    if schema:
+        defs = schema.get("$defs", {})
+        fields = dict(value)
+        for name, field_schema in schema.get("properties", {}).items():
+            raw = fields.get(name)
+            if isinstance(raw, str) and not _allows_string(field_schema, defs):
+                inner = _loads(raw)
+                if isinstance(inner, (dict, list)):
+                    fields[name] = inner        # 객체 칸이 JSON 문자열로 왔다
+                    changed = True
+        value = fields
+    return value if changed else args
+
+
+def unwrap_tool_args(response: ModelResponse, schemas: dict[str, dict[str, Any]] | None = None) -> ModelResponse:
+    """Qwen 이 JSON 문자열로 한 번 더 감싸 보낸 도구 인자를 푼다 — 인자 전체(`"{\"a\": 1}"`), 또는 스키마가 객체로 정한
+    칸(`{"finding": "{\"cause\": …}"}`). 스키마가 문자열을 허용하는 칸과 다른 인자는 그대로 둔다."""
+    schemas = schemas or {}
     parts = [
-        replace(part, args=_unwrapped(part.args)) if isinstance(part, ToolCallPart) else part
+        replace(part, args=_unwrapped(part.args, schemas.get(part.tool_name))) if isinstance(part, ToolCallPart) else part
         for part in response.parts
     ]
     return replace(response, parts=parts)

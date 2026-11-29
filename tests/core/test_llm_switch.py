@@ -127,8 +127,12 @@ def _qwen_agent(handler):
     from openai import AsyncOpenAI
     from pydantic import BaseModel
 
+    class Detail(BaseModel):
+        cause: str
+
     class Answer(BaseModel):
         narration: str
+        detail: Detail | None = None
 
     client = AsyncOpenAI(base_url="http://oss/v1", api_key="k", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     provider = llm_switch.OpenAIProvider(openai_client=client)
@@ -199,3 +203,38 @@ def test_객체가_아닌_문자열_인자는_그대로_둔다():
     parts = llm_switch.unwrap_tool_args(response).parts
 
     assert [p.args for p in parts] == [json.dumps("그냥 글"), '{"x": 1}', {"x": 1}]
+
+
+NESTED = json.dumps({"narration": "원인을 찾았어요", "detail": json.dumps({"cause": "이미지 태그가 없어요"}, ensure_ascii=False)}, ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_객체_칸이_JSON_문자열로_와도_스키마를_보고_풀어서_읽는다():
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "id": "x", "object": "chat.completion", "created": 0, "model": "qwen",
+            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "final_result", "arguments": NESTED}}],
+            }}],
+        })
+
+    with models.override_allow_model_requests(True):
+        result = await _qwen_agent(handler).run("상태")
+
+    assert result.output.narration == "원인을 찾았어요"
+    assert result.output.detail.cause == "이미지 태그가 없어요"
+
+
+def test_문자열을_받는_칸은_JSON_처럼_보여도_그대로_둔다():
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+
+    schema = {"properties": {"narration": {"type": "string"}, "detail": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "null"}]}},
+              "$defs": {"D": {"type": "object"}}}
+    args = {"narration": '{"a": 1}', "detail": '{"b": 2}'}
+
+    part = llm_switch.unwrap_tool_args(ModelResponse(parts=[ToolCallPart("t", args, "1")]), {"t": schema}).parts[0]
+
+    assert part.args == {"narration": '{"a": 1}', "detail": {"b": 2}}
