@@ -48,10 +48,17 @@ CONNECT_TIMEOUT = 2.0
 READ_TIMEOUT = 120.0
 
 
+LANGUAGE_RULE = (
+    "\n\n# 언어\n답은 한국어로만 쓴다. 중국어·일본어 글자(한자·히라가나·가타카나)를 한 글자도 섞지 않는다. "
+    "명령어·리소스 이름·로그 원문은 원래 표기 그대로 둔다."
+)
+
+
 class _OssChatModel(OpenAIChatModel):
     """vLLM 의 Qwen 채팅 템플릿은 system 메시지를 맨 앞 하나만 받는다(`System message must be at the beginning.` 400).
 
     앞쪽 system 들은 하나로 합치고(profile), 중간에 끼는 system 은 user 로 바꿔 보낸다.
+    Qwen 은 한국어 답에 한자·가나를 섞어 써서(dev 시험) 맨 앞 system 에 언어 규칙을 덧붙인다.
     """
 
     async def _map_messages(self, *args: Any, **kwargs: Any):
@@ -59,6 +66,10 @@ class _OssChatModel(OpenAIChatModel):
         for index, message in enumerate(messages):
             if index > 0 and message.get("role") == "system":
                 messages[index] = {"role": "user", "content": message.get("content")}
+        if messages and messages[0].get("role") == "system" and isinstance(messages[0].get("content"), str):
+            messages[0] = {**messages[0], "content": messages[0]["content"] + LANGUAGE_RULE}
+        else:
+            messages.insert(0, {"role": "system", "content": LANGUAGE_RULE.strip()})
         return messages
 
 
