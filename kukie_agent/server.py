@@ -117,9 +117,9 @@ class ApproveIn(BaseModel):
 
 # ── 에이전트 호출과 결과 분기 ─────────────────────────────
 
-def _log_served(result, model):
-    """오픈소스 모델로 돌린 실행만 누가 답했는지 남긴다 — 대체로 넘어갔는지 로그로 가른다."""
-    if model is not None:
+def _log_served(result, model, retried=False):
+    """오픈소스 모델로 돌린 실행(과 그 실행을 원래 모델로 다시 돌린 것)만 누가 답했는지 남긴다 — 대체로 넘어갔는지 로그로 가른다."""
+    if model is not None or retried:
         llm_switch.log_served("에이전트 실행", result.response)
     return result
 
@@ -149,13 +149,13 @@ async def _run_agent(session: Session, **kwargs: Any):
             llm_switch.served_logger.info("에이전트 실행 오픈소스 모델 답 양식 실패, 원래 모델로 다시 (%s)", type(exc).__name__)
             # 실패한 시도가 넣은 레포 연결 메모는 기록에 남지 않았다 — 다시 도는 시도가 메모를 새로 넣게 한다 (리뷰)
             memo.discard(session.deps)
-            return await _run_agent_once(session, None, **kwargs)
+            return await _run_agent_once(session, None, retried=True, **kwargs)
     finally:
         if key is not None:
             await progress.hub.end(key)
 
 
-async def _run_agent_once(session: Session, model: Any, **kwargs: Any):
+async def _run_agent_once(session: Session, model: Any, retried: bool = False, **kwargs: Any):
     key = session.progress_key
     if model is not None:
         kwargs["model"] = model
@@ -165,7 +165,7 @@ async def _run_agent_once(session: Session, model: Any, **kwargs: Any):
             output_type=[session.skill.output_fn, DeferredToolRequests],
             message_history=session.history or None,
             **kwargs,
-        ), model)
+        ), model, retried)
     streaming = progress.answer_streaming_enabled()
     try:
         result = await agent.run(
@@ -177,7 +177,7 @@ async def _run_agent_once(session: Session, model: Any, **kwargs: Any):
             **({"event_stream_handler": progress.hub.answer_handler(key)} if streaming else {}),
             **kwargs,
         )
-        _log_served(result, model)
+        _log_served(result, model, retried)
         if streaming and isinstance(result.output, DeferredToolRequests):
             # 승인 카드로 끝났다 — 같은 응답에 답 양식도 썼다면 미리보기에 "늘렸습니다" 가 남아 있다. 실행 전이니 지운다 (리뷰)
             await progress.hub.publish(key, {"type": "answer", "text": ""})
