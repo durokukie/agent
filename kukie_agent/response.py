@@ -15,6 +15,7 @@ LLM의 성실함이 아니라 코드로 보장된다.
 from __future__ import annotations
 
 import inspect
+import logging
 import re
 from collections.abc import Callable, Sequence
 from typing import Annotated, Any
@@ -34,6 +35,8 @@ from kukie_agent.tools.mutate import MUTATING_TOOLS
 from kukie_agent.tools.read import READ_TOOLS
 from kukie_agent.tools.repo import REPO_TOOLS
 from kukie_agent.validators import log_unregistered_flags
+
+logger = logging.getLogger(__name__)
 
 # access 판정 기준 — 읽기 툴 목록에 있어야만 read-only. 모르는 툴은 mutating 으로 본다.
 # 안전 표시는 보수적으로 (DURO-44 결정 · fail-closed): 틀렸을 때 "읽기"로 잘못 표시하면
@@ -182,7 +185,7 @@ _CODE = re.compile(r"```.*?```|`[^`]*`", re.S)
 
 
 def _prose(values: dict[str, Any]) -> list[str]:
-    texts = [values.get("narration")]
+    texts = [values.get("narration"), values.get("suggested_next_action")]
     finding = values.get("finding")
     if finding is not None:
         data = finding.model_dump() if hasattr(finding, "model_dump") else finding
@@ -228,6 +231,7 @@ def build_response_for(response_cls: type[KukieResponse]) -> Callable[..., Kukie
         elif "finding" in llm_fields and needs_finding_retry(ctx, llm_values.get("finding")):
             raise ModelRetry(FINDING_RETRY_MESSAGE)
         elif needs_language_retry(ctx, llm_values):
+            logger.info("답에 한자·가나가 섞여 한 번 되묻는다 (run=%s)", getattr(ctx.deps, "run_id", None))
             raise ModelRetry(LANGUAGE_RETRY_MESSAGE)
         return response_cls(steps=collect_steps(ctx), **llm_values)
 

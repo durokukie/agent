@@ -486,9 +486,12 @@ MIXED = {"narration": "web 파드는 살아あります. 재시작 기록도 없
 CLEAN = {"narration": "web 파드는 살아 있어요. 재시작 기록도 없어요.", "finding": None}
 
 
-def test_답에_한자나_가나가_섞이면_한_번_되묻고_다시_보낸_답을_받는다(fake_kubectl):
+def test_답에_한자나_가나가_섞이면_한_번_되묻고_다시_보낸_답을_받는다(fake_kubectl, caplog):
     script = Script([], [MIXED, CLEAN])
-    result = _script_run(script)
+    with caplog.at_level(logging.INFO, logger=response_mod.__name__):
+        result = _script_run(script)
+    assert [r.getMessage().startswith("답에 한자·가나가 섞여") for r in caplog.records] == [True]
+    assert "あります" not in caplog.text   # 모델이 쓴 글은 로그에 남기지 않는다
     assert result.output.narration == CLEAN["narration"]
     assert len(script.retries) == 1 and script.retries[0].startswith(response_mod.LANGUAGE_RETRY_MARK)
 
@@ -499,6 +502,13 @@ def test_다시_보내도_섞이면_되묻기는_한_번이고_그_답을_그대
     result = _script_run(script)
     assert result.output.narration == MIXED["narration"]
     assert sum(r.startswith(response_mod.LANGUAGE_RETRY_MARK) for r in script.retries) == 1
+
+
+def test_다음_행동_안내에_섞여도_되묻는다(fake_kubectl):
+    script = Script([], [{**CLEAN, "suggested_next_action": "로그를 確認 해 보세요"}, {**CLEAN, "suggested_next_action": "로그를 확인해 보세요"}])
+    result = _script_run(script)
+    assert result.output.suggested_next_action == "로그를 확인해 보세요"
+    assert [r.startswith(response_mod.LANGUAGE_RETRY_MARK) for r in script.retries] == [True]
 
 
 def test_finding_칸에_섞여도_되묻는다(fake_kubectl):
