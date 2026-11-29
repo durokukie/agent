@@ -65,8 +65,8 @@ class _OssChatModel(OpenAIChatModel):
     Qwen 은 도구 인자를 JSON 문자열로 한 번 더 감싸 보내기도 해서(dev 시험, 3턴 중 2턴) 받은 답에서 한 겹 벗긴다.
     """
 
-    def _process_response(self, response: Any) -> ModelResponse:
-        return unwrap_tool_args(super()._process_response(response))
+    def _process_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        return unwrap_tool_args(super()._process_response(*args, **kwargs))
 
     async def _process_streamed_response(self, *args: Any, **kwargs: Any):
         streamed = await super()._process_streamed_response(*args, **kwargs)
