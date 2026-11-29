@@ -106,7 +106,17 @@ class _OssChatModel(OpenAIChatModel):
 
 def _log_fallback(exc: ModelAPIError) -> None:
     status = f" {exc.status_code}" if isinstance(exc, ModelHTTPError) else ""
-    logger.warning("오픈소스 모델 실패, 원래 모델로 넘어감 (%s%s)", type(exc).__name__, status)
+    reason = _error_message(exc)
+    logger.warning("오픈소스 모델 실패, 원래 모델로 넘어감 (%s%s)%s", type(exc).__name__, status, f": {reason}" if reason else "")
+
+
+def _error_message(exc: ModelAPIError) -> str:
+    """vLLM 이 돌려준 까닭(예: 문맥 길이 초과)만 짧게. 요청 본문은 싣지 않는다."""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        body = body.get("error", body)
+    message = body.get("message") if isinstance(body, dict) else None
+    return message.splitlines()[0][:200] if isinstance(message, str) and message else ""
 
 
 def _tool_schemas(params: Any) -> dict[str, dict[str, Any]]:

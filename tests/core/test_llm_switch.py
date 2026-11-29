@@ -97,7 +97,8 @@ async def test_오픈소스_모델이_없는_이름이면_상태_코드를_남�
             pytest.raises(llm_switch.ModelHTTPError):
         await _qwen_agent(not_found).run("안녕")
 
-    assert [r.getMessage() for r in caplog.records] == ["오픈소스 모델 실패, 원래 모델로 넘어감 (ModelHTTPError 404)"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "오픈소스 모델 실패, 원래 모델로 넘어감 (ModelHTTPError 404): The model does not exist."]
 
 
 @pytest.mark.asyncio
