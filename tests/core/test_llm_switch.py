@@ -1,4 +1,6 @@
 """Kukie 전체 LLM 스위치 — server 설정을 따라 오픈소스 모델에 먼저 묻고, 실패하면 원래 모델 (llm_switch.py)."""
+import json
+
 import pytest
 from pydantic_ai import Agent, models
 from pydantic_ai.models.fallback import FallbackModel
@@ -118,3 +120,82 @@ async def test_오픈소스_모델에는_system_메시지를_맨_앞_하나로�
     assert "기본" in sent[0]["messages"][0]["content"] and "대상" in sent[0]["messages"][0]["content"]
     assert any(m["role"] == "user" and "중간 메모" in (m.get("content") or "") for m in sent[0]["messages"])
     assert "한국어로만" in sent[0]["messages"][0]["content"]
+
+
+def _qwen_agent(handler):
+    import httpx
+    from openai import AsyncOpenAI
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        narration: str
+
+    client = AsyncOpenAI(base_url="http://oss/v1", api_key="k", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    provider = llm_switch.OpenAIProvider(openai_client=client)
+    model = llm_switch._OssChatModel("qwen", provider=provider)
+    return Agent(model, output_type=Answer, retries=0)
+
+
+DOUBLE = json.dumps(json.dumps({"narration": "파드 3개가 떠 있어요"}, ensure_ascii=False), ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_오픈소스_모델이_도구_인자를_문자열로_한번_더_감싸도_풀어서_읽는다():
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "id": "x", "object": "chat.completion", "created": 0, "model": "qwen",
+            "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "final_result", "arguments": DOUBLE}}],
+            }}],
+        })
+
+    with models.override_allow_model_requests(True):
+        result = await _qwen_agent(handler).run("상태")
+
+    assert result.output.narration == "파드 3개가 떠 있어요"
+
+
+@pytest.mark.asyncio
+async def test_스트리밍으로_받아도_감싼_도구_인자를_풀어서_읽는다():
+    import httpx
+
+    def chunk(delta, finish=None):
+        return "data: " + json.dumps({
+            "id": "x", "object": "chat.completion.chunk", "created": 0, "model": "qwen",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }, ensure_ascii=False) + "\n\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = (
+            chunk({"role": "assistant", "tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "final_result", "arguments": ""}}]})
+            + chunk({"tool_calls": [{"index": 0, "function": {"arguments": DOUBLE}}]})
+            + chunk({}, "tool_calls")
+            + "data: [DONE]\n\n"
+        )
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+    async def on_events(ctx, events):
+        async for _ in events:
+            pass
+
+    with models.override_allow_model_requests(True):
+        result = await _qwen_agent(handler).run("상태", event_stream_handler=on_events)
+
+    assert result.output.narration == "파드 3개가 떠 있어요"
+
+
+def test_객체가_아닌_문자열_인자는_그대로_둔다():
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+
+    response = ModelResponse(parts=[
+        ToolCallPart("a", json.dumps("그냥 글"), "1"),
+        ToolCallPart("b", '{"x": 1}', "2"),
+        ToolCallPart("c", {"x": 1}, "3"),
+    ])
+
+    parts = llm_switch.unwrap_tool_args(response).parts
+
+    assert [p.args for p in parts] == [json.dumps("그냥 글"), '{"x": 1}', {"x": 1}]

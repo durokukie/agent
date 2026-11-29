@@ -7,19 +7,22 @@ server 의 배포 실패 분석·보고서 정리와 같은 설정 하나를 읽
 - `OPENAI` 거나 설정을 못 읽으면 None — `agent.run(model=None)` 은 원래 모델 그대로다
 - 오픈소스 모델 키는 agent 환경변수 `OSS_LLM_API_KEY` (server 는 키 값을 주지 않는다)
 
-대체는 "오류" 만 잡는다. 도구 호출 형식이 어긋난 답은 pydantic-ai 의 답 양식 재시도가 먼저 받고, 그래도 안 되면 그 턴은 실패한다.
+대체는 "오류" 만 잡는다. 도구 호출 형식이 어긋난 답은 pydantic-ai 의 답 양식 재시도가 먼저 받고, 그래도 안 되면
+server.py 가 그 턴을 원래 모델로 한 번 다시 돌린다.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx
 from openai import AsyncOpenAI
+from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import FunctionModel
@@ -59,7 +62,18 @@ class _OssChatModel(OpenAIChatModel):
 
     앞쪽 system 들은 하나로 합치고(profile), 중간에 끼는 system 은 user 로 바꿔 보낸다.
     Qwen 은 한국어 답에 한자·가나를 섞어 써서(dev 시험) 맨 앞 system 에 언어 규칙을 덧붙인다.
+    Qwen 은 도구 인자를 JSON 문자열로 한 번 더 감싸 보내기도 해서(dev 시험, 3턴 중 2턴) 받은 답에서 한 겹 벗긴다.
     """
+
+    def _process_response(self, response: Any) -> ModelResponse:
+        return unwrap_tool_args(super()._process_response(response))
+
+    async def _process_streamed_response(self, *args: Any, **kwargs: Any):
+        streamed = await super()._process_streamed_response(*args, **kwargs)
+        get = streamed.get
+        # 도구 실행·검증은 스트림이 끝난 뒤 get() 의 답으로 한다
+        streamed.get = lambda: unwrap_tool_args(get())  # type: ignore[method-assign]
+        return streamed
 
     async def _map_messages(self, *args: Any, **kwargs: Any):
         messages = await super()._map_messages(*args, **kwargs)
@@ -71,6 +85,31 @@ class _OssChatModel(OpenAIChatModel):
         else:
             messages.insert(0, {"role": "system", "content": LANGUAGE_RULE.strip()})
         return messages
+
+
+def _unwrapped(args: Any) -> Any:
+    if not isinstance(args, str):
+        return args
+    try:
+        inner = json.loads(args)
+    except ValueError:
+        return args
+    if not isinstance(inner, str):
+        return args
+    try:
+        value = json.loads(inner)
+    except ValueError:
+        return args
+    return inner if isinstance(value, dict) else args
+
+
+def unwrap_tool_args(response: ModelResponse) -> ModelResponse:
+    """`"{\"a\": 1}"` 처럼 객체를 담은 JSON 문자열로 온 도구 인자를 `{"a": 1}` 로 바꾼다. 다른 인자는 그대로 둔다."""
+    parts = [
+        replace(part, args=_unwrapped(part.args)) if isinstance(part, ToolCallPart) else part
+        for part in response.parts
+    ]
+    return replace(response, parts=parts)
 
 
 @dataclass(frozen=True)

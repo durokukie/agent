@@ -727,6 +727,7 @@ async def test_오픈소스_모델이_답_양식을_못_맞추면_원래_모델�
     monkeypatch.setattr(server.llm_switch, "pick", fake_pick)
     monkeypatch.setattr(server.agent, "run", fake_agent_run)
 
+    monkeypatch.setattr(server.llm_switch.served_logger, "propagate", True)
     with caplog.at_level(logging.INFO, logger="kukie_agent.served_by"):
         result = await server._run_agent(server._session, user_prompt="상태 알려줘")
 
