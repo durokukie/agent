@@ -23,6 +23,7 @@ jobs:
     outputs:
       test: ${{ steps.scope.outputs.test }}
       e2e: ${{ steps.scope.outputs.e2e }}
+      image: ${{ steps.image.outputs.image }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -35,6 +36,14 @@ jobs:
             printf 'test=true\ne2e=true\n' >> "$GITHUB_OUTPUT"
           else
             python3 .github/scripts/ci_scope.py
+          fi
+      # 이미지 재료(Dockerfile · 의존성 · 이 워크플로)를 바꾼 PR 만 아래 image-check 로 두 아키텍처 빌드를 해 본다
+      - id: image
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          if git diff --name-only --no-renames HEAD^1 HEAD | grep -qE '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|\.python-version|\.github/workflows/ci\.yml)$'; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
           fi
 
   test:
@@ -86,6 +95,32 @@ jobs:
       - if: always()
         run: kind delete cluster --name kukie-e2e
 
+  # 이미지 재료를 바꾼 PR 에서 amd64 · arm64 두 아키텍처를 실제로 구워 본다(올리지 않음). arm64 는 QEMU 로 돈다.
+  # Dockerfile 의 마지막 확인(import · kustomize version)이 아키텍처마다 돌고, 아래에서 kubectl · kustomize 가 그 아키텍처 바이너리인지 본다
+  image-check:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.image == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: docker build (amd64 · arm64)
+        run: |
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" --provenance=false --load -t "kukie-agent:ci-$arch" .
+          done
+      - name: 아키텍처마다 python · kubectl · kustomize 가 돈다
+        run: |
+          for arch in amd64 arm64; do
+            want=$([ "$arch" = amd64 ] && echo x86_64 || echo aarch64)
+            docker run --rm --platform "linux/$arch" "kukie-agent:ci-$arch" sh -c \
+              'test "$(uname -m)" = "$1" && test "$(id -un)" = kukie && python -c "import kukie_agent.server" && kubectl version --client && kustomize version' sh "$want"
+          done
+
   # develop 에 머지되고 위 검사가 모두 통과하면 개발환경 이미지를 구워 ECR kukie-agent 에 올린다.
   # 출입증: kukie-infra 의 kukie-dev-github-agent 역할 — 이 레포 develop · main 에서만, kukie-agent 창고에만 쓸 수 있다.
   # 레포 Variables 의 AWS_ROLE_ARN 이 그 역할이다. 창고가 IMMUTABLE 이라 태그는 dev-<커밋 SHA> 하나만 쓴다.
@@ -106,6 +141,12 @@ jobs:
       TAG: dev-${{ github.sha }}
     steps:
       - uses: actions/checkout@v6
+      # 이미지는 amd64(AWS EKS) · arm64(Oracle OKE Arm 노드) 두 아키텍처를 한 태그(이미지 인덱스)에 담는다. arm64 는 QEMU 로 굽는다.
+      # kubectl · kustomize 는 Dockerfile 이 TARGETARCH 로 아키텍처별 바이너리를 받는다
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
@@ -116,7 +157,7 @@ jobs:
         run: aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
       # 같은 커밋으로 다시 돌리면 이미 있는 태그라 push 가 거부된다(IMMUTABLE). 있으면 굽지 않고 그 digest 를 쓴다.
       # 역할에 ecr:DescribeImages 가 없어서 BatchGetImage 로 확인한다. 받는 매니페스트 종류를 명시해야
-      # buildx · attestation 으로 OCI image index 가 올라가도 "태그 없음" 으로 오판하지 않는다.
+      # 멀티 아키텍처 이미지 인덱스가 올라가도 "태그 없음" 으로 오판하지 않는다. 읽는 digest 는 인덱스 digest 다.
       - name: Build and push unless this commit is already in ECR
         id: push
         shell: bash
@@ -129,8 +170,9 @@ jobs:
           }
           existing=$(digest)
           if [ "$existing" = "None" ]; then
-            DOCKER_BUILDKIT=1 docker build --platform linux/amd64 -t "$REGISTRY/$REPOSITORY:$TAG" .
-            docker push "$REGISTRY/$REPOSITORY:$TAG"
+            # --provenance=false: 인덱스에 두 아키텍처만 남긴다 (attestation 의 unknown/unknown 항목 없이)
+            docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
+              -t "$REGISTRY/$REPOSITORY:$TAG" --push .
             # ECR 은 push 직후 조회가 늦게 보일 수 있다 — 간격을 늘려 가며 다시 본다 (push 뒤 0·2·6·14·30초, 최대 30초)
             for wait in 0 2 4 8 16; do
               sleep "$wait"
@@ -219,7 +261,8 @@ jobs:
           aws-region: ap-northeast-2
           allowed-account-ids: "320343233643"
       # 다시 돌려도 태그가 이미 있으면 그 digest 를 쓴다(IMMUTABLE). 매니페스트는 한 바이트만 달라도 digest 가 바뀌므로
-      # 파일로 그대로 옮기고, 옮긴 뒤 digest 가 원본과 같은지 본다.
+      # 파일로 그대로 옮기고, 옮긴 뒤 digest 가 원본과 같은지 본다. 멀티 아키텍처 이미지는 인덱스를 옮기고, 인덱스가 가리키는
+      # 아키텍처별 매니페스트는 이미 같은 창고에 있어 그대로 이어진다. 옛 단일 아키텍처 이미지도 같은 방식으로 옮겨진다.
       - name: Tag the develop image for prod
         id: tag
         shell: bash
