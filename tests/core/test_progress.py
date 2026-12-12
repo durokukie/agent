@@ -343,6 +343,18 @@ def test_str_조각_뒤에_dict_조각이_와도_앞의_narration_을_잃지_않
     assert args[0] == {"narration": "nginx 파드를", "finding": None}         # 앞 글이 dict 로 올라와 합쳐졌다
 
 
+def test_Claude_처럼_답_양식이_JSON_글로_와도_narration_을_흘린다():
+    """Claude 는 구조화 출력을 도구 호출이 아니라 JSON 글(TextPart)로 보낸다 — 도구 조각만 읽으면 미리보기가 끝까지 비어
+    답이 한꺼번에 나왔다 (OCI prod). 도구 전에 쓰는 보통 글은 미리보기가 아니다."""
+    from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, TextPart, TextPartDelta
+
+    args: dict = {}
+    assert progress._collect(args, PartStartEvent(index=0, part=TextPart(content="파드를 먼저 보겠습니다."))) is None
+    assert progress._collect(args, PartStartEvent(index=1, part=TextPart(content='{"narr'))) is None
+    assert progress._collect(args, PartDeltaEvent(index=1, delta=TextPartDelta(content_delta='ation":"nginx 를'))) == "nginx 를"
+    assert progress._collect(args, PartDeltaEvent(index=1, delta=TextPartDelta(content_delta=' 늘렸'))) == "nginx 를 늘렸"
+
+
 def test_승인_카드로_끝난_run_은_미리보기를_지운다(monkeypatch):
     """같은 응답에 답 양식도 썼다면 미리보기에 '늘렸습니다' 가 남는다 — 실행 전이니 끝에 빈 글로 지운다."""
     from types import SimpleNamespace
