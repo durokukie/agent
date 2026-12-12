@@ -17,6 +17,7 @@ from pydantic_ai import Agent, RunContext
 from pydantic_ai.models import Model, infer_model
 from pydantic_ai.providers import Provider, infer_provider, infer_provider_class
 from pydantic_ai.retries import AsyncTenacityTransport, RetryConfig, wait_retry_after
+from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import DeferredToolRequests, ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 from tenacity import retry_if_exception, stop_after_attempt
@@ -131,8 +132,18 @@ def _build_model(spec: str) -> str | Model:
     return infer_model(spec, provider_factory=_provider_with_retry)
 
 
+def _model_settings(spec: str) -> ModelSettings | None:
+    """공급자별 기본 설정. Claude 는 도구 입력(답 양식 JSON 포함)을 다 만든 뒤 한 번에 보내므로, 답 미리보기
+    (KUKIE_STREAM_ANSWER, progress.answer_handler)가 조금씩 흘러나오게 fine-grained tool streaming 을 켠다.
+    OpenAI 는 원래 조각으로 보내 따로 켤 것이 없다. 다른 공급자 모델(오픈소스 스위치 등)은 이 키를 무시한다."""
+    if spec.startswith("anthropic:"):
+        return ModelSettings(anthropic_eager_input_streaming=True)  # type: ignore[typeddict-unknown-key]
+    return None
+
+
 agent = Agent(
     _build_model(MODEL),
+    model_settings=_model_settings(MODEL),
     name="kukie",
     deps_type=Deps,
     output_type=[build_response, DeferredToolRequests],  # 일반 응답 또는 승인 대기 요청

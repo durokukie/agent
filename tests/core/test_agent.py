@@ -316,3 +316,11 @@ def test_HTTP_재시도는_네트워크와_타임아웃도_포함한다(lib):
     assert _retryable(lib.ReadTimeout("t")) is True
     assert _retryable(lib.ConnectError("c")) is True
     assert _retryable(ValueError("x")) is False
+
+
+def test_Claude_모델이면_답_양식이_조각으로_오게_fine_grained_tool_streaming을_켠다():
+    # Claude 는 도구 입력을 다 만든 뒤 한 번에 보낸다 — 켜지 않으면 답 미리보기(KUKIE_STREAM_ANSWER)가 끝에 한꺼번에 온다
+    assert agent_module._model_settings("anthropic:claude-sonnet-5-5") == {"anthropic_eager_input_streaming": True}
+    # OpenAI 는 원래 조각으로 보낸다
+    assert agent_module._model_settings("openai-responses:gpt-6-luna") is None
+    assert agent_module._model_settings("test") is None
