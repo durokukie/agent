@@ -135,7 +135,8 @@ def _build_model(spec: str) -> str | Model:
 def _model_settings(spec: str) -> ModelSettings | None:
     """공급자별 기본 설정. Claude 는 도구 입력(답 양식 JSON 포함)을 다 만든 뒤 한 번에 보내므로, 답 미리보기
     (KUKIE_STREAM_ANSWER, progress.answer_handler)가 조금씩 흘러나오게 fine-grained tool streaming 을 켠다.
-    OpenAI 는 원래 조각으로 보내 따로 켤 것이 없다. 다른 공급자 모델(오픈소스 스위치 등)은 이 키를 무시한다."""
+    OpenAI 는 원래 조각으로 보내 따로 켤 것이 없다. 다른 공급자 모델(오픈소스 스위치 등)은 이 키를 무시한다.
+    이 키를 읽는 pydantic-ai 는 uv.lock 의 2.54.0 에서 확인했다 — 그보다 낮은 버전으로 내리면 조용히 한꺼번에 온다."""
     if spec.startswith("anthropic:"):
         return ModelSettings(anthropic_eager_input_streaming=True)  # type: ignore[typeddict-unknown-key]
     return None
