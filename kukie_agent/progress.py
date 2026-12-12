@@ -29,7 +29,15 @@ from typing import Any
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, ModelRetry
-from pydantic_ai.messages import AgentStreamEvent, PartDeltaEvent, PartStartEvent, ToolCallPart, ToolCallPartDelta
+from pydantic_ai.messages import (
+    AgentStreamEvent,
+    PartDeltaEvent,
+    PartStartEvent,
+    TextPart,
+    TextPartDelta,
+    ToolCallPart,
+    ToolCallPartDelta,
+)
 from pydantic_ai.tools import ToolDefinition
 from pydantic_core import from_json
 
@@ -301,8 +309,17 @@ def answer_streaming_enabled() -> bool:
 
 
 def _collect(args: dict[int, "str | dict[str, Any]"], event: AgentStreamEvent) -> str | None:
-    """응답 조각 이벤트를 모으고, 그 조각이 답 양식이면 지금까지의 narration."""
-    if isinstance(event, PartStartEvent) and isinstance(event.part, ToolCallPart):
+    """응답 조각 이벤트를 모으고, 그 조각이 답 양식이면 지금까지의 narration.
+
+    답 양식은 공급자마다 다른 꼴로 온다. OpenAI 는 도구 호출 인자(ToolCallPart)로, Claude 는 JSON 글(TextPart —
+    pydantic-ai 가 Claude 에는 구조화 출력을 글로 받는다)로 보낸다. 둘 다 모아 같은 방법으로 narration 을 읽는다.
+    도구를 부르기 전의 보통 글("파드를 보겠습니다")은 JSON 이 아니라 None 이다."""
+    if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
+        args[event.index] = event.part.content
+    elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
+        before = args.get(event.index, "")
+        args[event.index] = (before if isinstance(before, str) else "") + event.delta.content_delta
+    elif isinstance(event, PartStartEvent) and isinstance(event.part, ToolCallPart):
         args[event.index] = event.part.args if event.part.args is not None else ""
     elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, ToolCallPartDelta):
         delta, before = event.delta.args_delta, args.get(event.index, "")
